@@ -258,8 +258,6 @@ vec3 surfColor(vec3 p, int id, bool under){
     col = pow(col, vec3(1.18))*0.78; // wet wood
     vec2 cp = (id==4) ? p.xz : ((id==0||id==1) ? vec2(p.z, p.y) : vec2(p.x, p.y));
     float depthFade = (id==4) ? 1.0 : mix(0.35, 1.0, smoothstep(-uWater, -uDepth, p.y));
-    float c = caustic(cp*5.5, t*0.9) * mix(0.12, 1.0, clamp(uAgit, 0.0, 1.0));
-    lit += lightCol()*c*0.16*depthFade*(id==4?1.0:0.4);
     if(uSim==1){
       vec2 sp = (id==4) ? p.xz : ((id==0||id==1) ? vec2(sign(p.x)*(uHalfW-0.01), p.z) : vec2(p.x, 0.99));
       float e = uSimDx*2.0;
@@ -272,8 +270,6 @@ vec3 surfColor(vec3 p, int id, bool under){
     float wet = 1.0 - smoothstep(0.0, 0.03, above);
     col *= mix(1.0, 0.72, wet);
     vec2 cp = (id==0||id==1) ? vec2(p.z, p.y) : vec2(p.x, p.y);
-    float rc = caustic(vec2(cp.x*3.5, above*7.0), t*1.1);
-    lit += lightCol()*rc*0.14*exp(-above*30.0)*mix(0.15, 1.0, clamp(uAgit, 0.0, 1.0));
     lit += lightCol()*0.5*exp(-above*900.0); // meniscus glint
   }
   return col*lit*a;
@@ -358,24 +354,10 @@ void main(){
     float hz = surfH(W.xz + vec2(0.0,e)) - surfH(W.xz - vec2(0.0,e));
     vec3 n = normalize(vec3(-hx/(2.0*e), 1.0, -hz/(2.0*e)));
     float ag = clamp(uAgit, 0.0, 1.0); ag *= ag;
-    // cell surface (rounded patches with crisp borders, like sunlit pool water)
-    float SC = 6.0;
-    vec2 qp = warpP(W.xz*SC + n.xz*2.0, t*0.9);
-    vec3 ce = cellEdge(qp, t*0.9);
-    float cw = 0.32;
-    float dh = 0.0040*2.0*ce.x/(cw*cw)*exp(-ce.x*ce.x/(cw*cw)) * uWave * ag;
-    n = normalize(n + vec3(ce.y, 0.0, ce.z)*dh*SC);
     vec2 sp = (vec2(N(W.xz*2.6 + t*0.04, 2), N(W.xz*2.6 - t*0.05 + 0.3, 3)) - 0.5)*0.04*uWave*ag;
     n = normalize(n + vec3(sp.x, 0.0, sp.y));
     vec2 mp = (vec2(N(W.xz*9.0 + vec2(t*0.09, -t*0.05), 0), N(W.xz*9.0 - vec2(t*0.07, t*0.08) + 0.5, 1)) - 0.5)*0.35*min(uWave, 1.5)*(0.35 + 0.65*ag);
     vec3 nG = normalize(n + vec3(mp.x, 0.0, mp.y)); // micro normal for glitter only
-    // highlight lines: tapered width, slight colour fringe
-    float lw = mix(0.05, 0.13, smoothstep(0.25, 0.75, N(qp*0.06 + t*0.02, 2)));
-    float xr = (ce.x - 0.010)/lw, xg = ce.x/lw, xb = (ce.x + 0.010)/lw;
-    vec3 hl = vec3(exp(-xr*xr), exp(-xg*xg), exp(-xb*xb));
-    hl += exp(-ce.x/0.16)*0.10;
-    hl *= mix(0.55, 1.0, N(qp*0.11 - t*0.015, 3)*1.4) * (0.75 + 0.5*uv.y) * clamp(uWave, 0.0, 1.5) * clamp(ag*1.3, 0.0, 1.0);
-
     // refraction
     vec3 dr = refract(d, n, 1.0/1.333);
     int id2;
@@ -403,9 +385,6 @@ void main(){
     float s = max(dot(reflect(d, nG), Ls), 0.0);
     float sb = max(dot(rr, Ls), 0.0);
     col += lightCol()*(pow(s, 7000.0)*0.7*clamp(ag*2.0, 0.0, 1.0) + pow(sb, 40.0)*0.05)*mix(1.0, 0.8, uNight);
-    vec3 hlCol = mix(srgb(vec3(1.0, 0.97, 0.90))*0.10, srgb(vec3(1.0, 0.78, 0.50))*0.10, uNight);
-    hlCol *= 0.5 + 6.0*F; // sheen shows more where the surface reflects more
-    col += hl*hlCol;
     float edge = min(min(W.x + uHalfW, uHalfW - W.x), 1.0 - W.z);
     col += lightCol()*0.08*exp(-edge*120.0);
   }
