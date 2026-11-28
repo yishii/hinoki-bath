@@ -75,6 +75,33 @@ input[type=range]{width:100%;height:32px;accent-color:#e7c58f}
 <div id="probe"></div>
 <div id="err">この端末ではWebGL2が使えないため表示できません。</div>
 
+<script id="simfs" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+uniform sampler2D uPrev;   // r = h(t), g = h(t-dt)
+uniform float uK, uDamp, uW2;
+uniform vec4 uImp[8];      // uv.xy, sigma (world), strength
+uniform int uNImp;
+out vec4 o;
+void main(){
+  ivec2 sz = textureSize(uPrev, 0);
+  ivec2 ip = ivec2(gl_FragCoord.xy);
+  vec4 c = texelFetch(uPrev, ip, 0);
+  // clamped neighbours = reflective tub walls
+  float l = texelFetch(uPrev, ivec2(max(ip.x-1,0), ip.y), 0).r;
+  float r = texelFetch(uPrev, ivec2(min(ip.x+1,sz.x-1), ip.y), 0).r;
+  float dn = texelFetch(uPrev, ivec2(ip.x, max(ip.y-1,0)), 0).r;
+  float up = texelFetch(uPrev, ivec2(ip.x, min(ip.y+1,sz.y-1)), 0).r;
+  float h = c.r, hp = c.g;
+  float nh = (2.0*h - hp + uK*(l + r + dn + up - 4.0*h)) * uDamp;
+  vec2 uv = (vec2(ip) + 0.5) / vec2(sz);
+  for(int i=0;i<8;i++){
+    if(i >= uNImp) break;
+    vec2 dd = (uv - uImp[i].xy) * vec2(uW2, 1.0);
+    nh += uImp[i].w * exp(-dot(dd,dd) / (uImp[i].z*uImp[i].z));
+  }
+  o = vec4(nh, h, 0.0, 1.0);
+}
+</script>
 <script id="fs" type="x-shader/x-fragment">#version 300 es
 precision highp float;
 uniform vec2 uRes;
@@ -89,6 +116,10 @@ uniform float uWave;
 uniform float uNight;
 uniform float uExpo;
 uniform float uTint;
+uniform float uAgit;
+uniform int uSim;
+uniform sampler2D uSimTex;
+uniform float uSimDx;
 uniform vec4 uRip[16];
 uniform sampler2D uNoise;
 out vec4 frag;
@@ -126,7 +157,8 @@ float caustic(vec2 p, float t){
   return exp(-x*x)*0.7 + exp(-c.x/0.25)*0.2;
 }
 
-float waterH(vec2 p){
+// steady surface motion: nearly still at rest, grows with agitation (uAgit)
+float wavesH(vec2 p){
   float t = uTime;
   float h = 0.0;
   h += 0.0028*sin(dot(p, vec2(9.0, 4.0)) - t*1.3);
@@ -134,19 +166,28 @@ float waterH(vec2 p){
   h += 0.0013*sin(dot(p, vec2(15.0, -8.0)) - t*2.4);
   h += 0.0060*(N(p*0.30 + vec2(t*0.018, t*0.012), 0) - 0.5);
   h += 0.0040*(N(p*0.55 - vec2(t*0.015, -t*0.020), 1) - 0.5);
-  h *= uWave;
+  return h*uWave*uAgit;
+}
+// fallback analytic ripples (used only when the GPU wave simulation is unavailable)
+float ripH(vec2 p){
+  float t = uTime, h = 0.0;
   for(int i=0;i<16;i++){
     vec4 r = uRip[i];
     float age = t - r.z;
     if(age > 0.0 && age < 7.0){
       float d = length(p - r.xy);
-      float front = age*0.42;
-      float x = d - front;
+      float x = d - age*0.42;
       float env = exp(-x*x*45.0) * exp(-age*0.75) / (1.0 + d*3.0);
       h += r.w * 0.009 * env * cos(x*52.0);
     }
   }
   return h;
+}
+float simH(vec2 p){ return texture(uSimTex, vec2(p.x/(2.0*uHalfW) + 0.5, p.y)).r; }
+// absolute y of the water surface at xz
+float surfH(vec2 p){
+  float h = wavesH(p) + (uSim==1 ? simH(p) : ripH(p));
+  return -uWater + clamp(h, -0.028, 0.028);
 }
 
 // wood: s = along-board coordinate, v = across (board stacking), id = surface
@@ -217,16 +258,22 @@ vec3 surfColor(vec3 p, int id, bool under){
     col = pow(col, vec3(1.18))*0.78; // wet wood
     vec2 cp = (id==4) ? p.xz : ((id==0||id==1) ? vec2(p.z, p.y) : vec2(p.x, p.y));
     float depthFade = (id==4) ? 1.0 : mix(0.35, 1.0, smoothstep(-uWater, -uDepth, p.y));
-    float c = caustic(cp*5.5, t*0.9);
+    float c = caustic(cp*5.5, t*0.9) * mix(0.12, 1.0, clamp(uAgit, 0.0, 1.0));
     lit += lightCol()*c*0.16*depthFade*(id==4?1.0:0.4);
+    if(uSim==1){
+      vec2 sp = (id==4) ? p.xz : ((id==0||id==1) ? vec2(sign(p.x)*(uHalfW-0.01), p.z) : vec2(p.x, 0.99));
+      float e = uSimDx*2.0;
+      float lap = (simH(sp+vec2(e,0.0)) + simH(sp-vec2(e,0.0)) + simH(sp+vec2(0.0,e)) + simH(sp-vec2(0.0,e)) - 4.0*simH(sp))/(e*e);
+      lit = max(lit + lightCol()*clamp(-lap*0.045, -0.35, 1.2)*0.45*depthFade, vec3(0.0));
+    }
     lit *= 0.92;
   } else {
-    float above = p.y + uWater; // height above waterline
+    float above = max(p.y - surfH(p.xz), 0.0); // height above the (moving) waterline
     float wet = 1.0 - smoothstep(0.0, 0.03, above);
     col *= mix(1.0, 0.72, wet);
     vec2 cp = (id==0||id==1) ? vec2(p.z, p.y) : vec2(p.x, p.y);
     float rc = caustic(vec2(cp.x*3.5, above*7.0), t*1.1);
-    lit += lightCol()*rc*0.14*exp(-above*30.0);
+    lit += lightCol()*rc*0.14*exp(-above*30.0)*mix(0.15, 1.0, clamp(uAgit, 0.0, 1.0));
     lit += lightCol()*0.5*exp(-above*900.0); // meniscus glint
   }
   return col*lit*a;
@@ -258,7 +305,7 @@ float steamDens(vec3 X){
   vec2 w = vec2(N(q*0.07 + vec2(t*0.004, -t*0.01), 2), N(q*0.07 + 0.37 + vec2(0.0, t*0.006), 3)) - 0.5;
   q += w*2.2 + vec2(0.25*sin(t*0.11 + a*6.0), 0.0);
   float n = N(q*0.13 + 0.1*a, 0)*0.5 + N(q*0.29 + 0.2, 1)*0.32 + N(q*0.63 + 0.6, 2)*0.18;
-  n = smoothstep(0.46, 0.78, n);
+  n = smoothstep(0.40, 0.86, n);
   float env = smoothstep(0.0, 0.05, a) * exp(-a*2.0);
   float puff = smoothstep(0.3, 0.72, N(X.xz*0.07 + vec2(t*0.004, -t*0.006), 3));
   return n*env*(0.35 + 0.9*puff);
@@ -280,36 +327,54 @@ void main(){
 
   int id;
   float tb = tBox(P, d, id);
-  float tw = (-uWater) / d.y;
+  const float A = 0.03;
+  float tTop = (-uWater + A) / d.y;
+  float tBot = (-uWater - A) / d.y;
   vec3 col;
-  float tHit;
-  if(tb < tw){
+  float tHit = tb;
+  bool water = false;
+  vec3 W = vec3(0.0);
+  if(tb > tTop){
+    float tEnd = min(tb, tBot);
+    float ta = tTop, tc = tTop;
+    const int MS = 10;
+    float dtm = (tEnd - tTop) / float(MS);
+    for(int i=1;i<=MS;i++){
+      tc = tTop + dtm*float(i);
+      vec3 X = P + d*tc;
+      if(X.y <= surfH(X.xz)){ water = true; break; }
+      ta = tc;
+    }
+    if(water){
+      for(int k=0;k<5;k++){ float tm = 0.5*(ta+tc); vec3 X = P + d*tm; if(X.y <= surfH(X.xz)) tc = tm; else ta = tm; }
+      tHit = tc; W = P + d*tc;
+    }
+  }
+  if(!water){
     col = surfColor(P + d*tb, id, false);
-    tHit = tb;
   } else {
-    tHit = tw;
-    vec3 W = P + d*tw;
-    float e = 0.004;
-    float hx = waterH(W.xz + vec2(e,0.0)) - waterH(W.xz - vec2(e,0.0));
-    float hz = waterH(W.xz + vec2(0.0,e)) - waterH(W.xz - vec2(0.0,e));
+    float e = 0.006;
+    float hx = surfH(W.xz + vec2(e,0.0)) - surfH(W.xz - vec2(e,0.0));
+    float hz = surfH(W.xz + vec2(0.0,e)) - surfH(W.xz - vec2(0.0,e));
     vec3 n = normalize(vec3(-hx/(2.0*e), 1.0, -hz/(2.0*e)));
+    float ag = clamp(uAgit, 0.0, 1.0); ag *= ag;
     // cell surface (rounded patches with crisp borders, like sunlit pool water)
     float SC = 6.0;
-    vec2 qp = warpP(W.xz*SC + n.xz*6.0, t*0.9);
+    vec2 qp = warpP(W.xz*SC + n.xz*2.0, t*0.9);
     vec3 ce = cellEdge(qp, t*0.9);
     float cw = 0.32;
-    float dh = 0.0040*2.0*ce.x/(cw*cw)*exp(-ce.x*ce.x/(cw*cw)) * uWave;
+    float dh = 0.0040*2.0*ce.x/(cw*cw)*exp(-ce.x*ce.x/(cw*cw)) * uWave * ag;
     n = normalize(n + vec3(ce.y, 0.0, ce.z)*dh*SC);
-    vec2 sp = (vec2(N(W.xz*2.6 + t*0.04, 2), N(W.xz*2.6 - t*0.05 + 0.3, 3)) - 0.5)*0.04*uWave;
+    vec2 sp = (vec2(N(W.xz*2.6 + t*0.04, 2), N(W.xz*2.6 - t*0.05 + 0.3, 3)) - 0.5)*0.04*uWave*ag;
     n = normalize(n + vec3(sp.x, 0.0, sp.y));
-    vec2 mp = (vec2(N(W.xz*9.0 + vec2(t*0.09, -t*0.05), 0), N(W.xz*9.0 - vec2(t*0.07, t*0.08) + 0.5, 1)) - 0.5)*0.35*min(uWave, 1.5);
+    vec2 mp = (vec2(N(W.xz*9.0 + vec2(t*0.09, -t*0.05), 0), N(W.xz*9.0 - vec2(t*0.07, t*0.08) + 0.5, 1)) - 0.5)*0.35*min(uWave, 1.5)*(0.35 + 0.65*ag);
     vec3 nG = normalize(n + vec3(mp.x, 0.0, mp.y)); // micro normal for glitter only
     // highlight lines: tapered width, slight colour fringe
     float lw = mix(0.05, 0.13, smoothstep(0.25, 0.75, N(qp*0.06 + t*0.02, 2)));
     float xr = (ce.x - 0.010)/lw, xg = ce.x/lw, xb = (ce.x + 0.010)/lw;
     vec3 hl = vec3(exp(-xr*xr), exp(-xg*xg), exp(-xb*xb));
     hl += exp(-ce.x/0.16)*0.10;
-    hl *= mix(0.55, 1.0, N(qp*0.11 - t*0.015, 3)*1.4) * (0.75 + 0.5*uv.y) * clamp(uWave, 0.0, 1.5);
+    hl *= mix(0.55, 1.0, N(qp*0.11 - t*0.015, 3)*1.4) * (0.75 + 0.5*uv.y) * clamp(uWave, 0.0, 1.5) * clamp(ag*1.3, 0.0, 1.0);
 
     // refraction
     vec3 dr = refract(d, n, 1.0/1.333);
@@ -337,7 +402,7 @@ void main(){
     vec3 Ls = normalize(mix(vec3(0.25, 0.80, 0.95), vec3(0.35, 0.8, 0.5), uNight));
     float s = max(dot(reflect(d, nG), Ls), 0.0);
     float sb = max(dot(rr, Ls), 0.0);
-    col += lightCol()*(pow(s, 7000.0)*1.2 + pow(sb, 40.0)*0.05)*mix(1.0, 0.8, uNight);
+    col += lightCol()*(pow(s, 7000.0)*0.7*clamp(ag*2.0, 0.0, 1.0) + pow(sb, 40.0)*0.05)*mix(1.0, 0.8, uNight);
     vec3 hlCol = mix(srgb(vec3(1.0, 0.97, 0.90))*0.10, srgb(vec3(1.0, 0.78, 0.50))*0.10, uNight);
     hlCol *= 0.5 + 6.0*F; // sheen shows more where the surface reflects more
     col += hl*hlCol;
@@ -349,7 +414,7 @@ void main(){
   if(uSteam > 0.001){
     float t0 = 0.5 / d.y;
     float jit = fract(52.9829189*fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))) + uTime*0.618); // interleaved gradient noise (less grainy)
-    const int STEPS = 9;
+    const int STEPS = 12;
     float dt = (tHit - t0) / float(STEPS);
     float T = 1.0;
     vec3 sc = mix(srgb(vec3(0.94,0.92,0.88))*0.80, srgb(vec3(0.85,0.62,0.40))*0.38, uNight);
@@ -387,14 +452,23 @@ in vec2 p; void main(){ gl_Position = vec4(p,0.0,1.0); }`;
 function sh(type, src){ const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
   if(!gl.getShaderParameter(s, gl.COMPILE_STATUS)){ console.error(gl.getShaderInfoLog(s)); $('err').textContent='シェーダのコンパイルに失敗しました: '+gl.getShaderInfoLog(s); $('err').style.display='flex'; }
   return s; }
-const prog = gl.createProgram();
-gl.attachShader(prog, sh(gl.VERTEX_SHADER, vsSrc));
-gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, $('fs').textContent));
-gl.linkProgram(prog); gl.useProgram(prog);
+function mkProg(fsId){
+  const p = gl.createProgram();
+  gl.attachShader(p, sh(gl.VERTEX_SHADER, vsSrc));
+  gl.attachShader(p, sh(gl.FRAGMENT_SHADER, $(fsId).textContent));
+  gl.bindAttribLocation(p, 0, 'p');
+  gl.linkProgram(p);
+  if(!gl.getProgramParameter(p, gl.LINK_STATUS)) console.error(gl.getProgramInfoLog(p));
+  return p;
+}
+const prog = mkProg('fs');
+const simProg = mkProg('simfs');
+gl.useProgram(prog);
 const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
 gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
-const loc = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-const U = {}; ['uRes','uTime','uRot','uHalfW','uEye','uWater','uDepth','uSteam','uWave','uNight','uExpo','uTint','uRip','uNoise'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+const U = {}; ['uRes','uTime','uRot','uHalfW','uEye','uWater','uDepth','uSteam','uWave','uNight','uExpo','uTint','uAgit','uSim','uSimTex','uSimDx','uRip','uNoise'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
+const SU = {}; ['uPrev','uK','uDamp','uW2','uImp','uNImp'].forEach(n => SU[n] = gl.getUniformLocation(simProg, n));
 
 // ---- tileable smooth noise texture (4 independent channels)
 (function makeNoise(){
@@ -421,6 +495,64 @@ const U = {}; ['uRes','uTime','uRot','uHalfW','uEye','uWater','uDepth','uSteam',
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
   gl.uniform1i(U.uNoise, 0);
 })();
+
+// ---- GPU wave simulation (height field on the tub floor plan)
+const simOK = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+const SIM = {on:false, nx:384, nz:0, tex:[], fb:[], cur:0, acc:0, imps:[]};
+function initSim(hw){
+  if(!simOK) return;
+  const nz = Math.max(64, Math.round(SIM.nx / (2*hw)));
+  if(SIM.on && nz === SIM.nz) return;
+  SIM.tex.forEach(t => gl.deleteTexture(t)); SIM.fb.forEach(f => gl.deleteFramebuffer(f));
+  SIM.tex = []; SIM.fb = []; SIM.nz = nz;
+  for(let i=0;i<2;i++){
+    const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, SIM.nx, nz, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    gl.clearColor(0,0,0,1); gl.clear(gl.COLOR_BUFFER_BIT);
+    SIM.tex.push(t); SIM.fb.push(f);
+  }
+  SIM.on = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.activeTexture(gl.TEXTURE0);
+}
+const STEP = 1/120;
+function simStep(dt){
+  SIM.acc = Math.min(SIM.acc + dt, 4*STEP);
+  let n = 0;
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, null);
+  gl.useProgram(simProg);
+  gl.viewport(0, 0, SIM.nx, SIM.nz);
+  gl.uniform1i(SU.uPrev, 2);
+  gl.uniform1f(SU.uK, 0.45);
+  gl.uniform1f(SU.uDamp, 0.9955);
+  gl.uniform1f(SU.uW2, 2*halfW);
+  while(SIM.acc >= STEP){
+    SIM.acc -= STEP;
+    const imp = new Float32Array(32); let k = 0;
+    SIM.imps = SIM.imps.filter(m => {
+      if(m[4] > 0){ m[4]--; return true; }
+      if(k >= 8) return true;
+      imp.set([m[0]/(2*halfW)+0.5, m[1], m[2], m[3]], (k++)*4); return false;
+    });
+    gl.uniform4fv(SU.uImp, imp); gl.uniform1i(SU.uNImp, k);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, SIM.tex[SIM.cur]);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, SIM.fb[1-SIM.cur]);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    SIM.cur = 1 - SIM.cur;
+    if(++n >= 4) break;
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, SIM.tex[SIM.cur]);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.useProgram(prog);
+  gl.viewport(0, 0, cv.width, cv.height);
+}
 
 // ---- layout / rotation
 let rot = 0, halfW = 1, cw = 1, ch = 1;
@@ -456,6 +588,7 @@ function layout(){
   cw = w; ch = h;
   rot = curRot();
   halfW = (rot % 2 === 0 ? w/h : h/w) / 2;
+  initSim(halfW);
   gl.viewport(0, 0, cv.width, cv.height);
   // rotate UI layer into the landscape frame
   const ui = $('ui');
@@ -493,7 +626,23 @@ const rip = new Float32Array(16*4); let ri = 0;
 for(let i=0;i<16;i++) rip[i*4+2] = -100;
 const t0 = performance.now();
 const now = () => (performance.now() - t0)/1000;
-function addRipple(x, z, s){ rip[ri*4]=x; rip[ri*4+1]=z; rip[ri*4+2]=now(); rip[ri*4+3]=s; ri=(ri+1)%16; }
+function addRippleA(x, z, s){ rip[ri*4]=x; rip[ri*4+1]=z; rip[ri*4+2]=now(); rip[ri*4+3]=s; ri=(ri+1)%16; }
+// agitation: rises when the water is disturbed, then settles back to calm
+let agit = 0;
+const CALM = 0.08;
+// kind: 'tap' | 'drag' | 'drip'
+function disturb(x, z, kind){
+  // [sigma, analytic strength, agitation, [[strength, delaySteps], ...]] — alternating pulses give a short train of rings
+  const cfg = {
+    tap:  [0.020, 1.0,  0.14, [[-0.0050, 0], [0.0032, 7], [-0.0018, 14]]],
+    drag: [0.018, 0.55, 0.012, [[-0.0016, 0], [0.0008, 6]]],
+    drip: [0.010, 0.4,  0.02, [[-0.0024, 0], [0.0013, 5]]],
+  }[kind];
+  agit = Math.min(0.6, agit + cfg[2]);
+  if(SIM.on) for(const [st, dl] of cfg[3]) SIM.imps.push([x, z, cfg[0], st, dl]);
+  else addRippleA(x, z, cfg[1]);
+}
+const addRipple = (x, z, s) => disturb(x, z, s >= 0.9 ? 'tap' : 'drag');
 
 // ---- sound (WebAudio, synthesized)
 let ac = null, wet = null;
@@ -559,14 +708,14 @@ cv.addEventListener('pointerdown', e => {
   e.preventDefault(); lockScreen(); initAudio(); if(ac && ac.state==='suspended') ac.resume();
   if(document.documentElement.requestFullscreen && !document.fullscreenElement && !navigator.standalone){ document.documentElement.requestFullscreen().catch(()=>{}); }
   down = {x:e.clientX, y:e.clientY, moved:false};
-  const w = toWater(e.clientX, e.clientY); addRipple(w[0], w[1], 1.0); splash(0.8);
+  const w = toWater(e.clientX, e.clientY); disturb(w[0], w[1], 'tap'); splash(0.8);
   lp = setTimeout(() => { if(down && !down.moved){ openPanel(); } }, 650);
 });
 cv.addEventListener('pointermove', e => {
   if(!down) return;
   if(Math.hypot(e.clientX-down.x, e.clientY-down.y) > 12){ down.moved = true; clearTimeout(lp); }
   const n = performance.now();
-  if(down.moved && n - lastDrag > 70){ lastDrag = n; const w = toWater(e.clientX, e.clientY); addRipple(w[0], w[1], 0.55); }
+  if(down.moved && n - lastDrag > 45){ lastDrag = n; const w = toWater(e.clientX, e.clientY); disturb(w[0], w[1], 'drag'); }
 });
 const up = () => { down = null; clearTimeout(lp); };
 cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
@@ -620,10 +769,14 @@ function nightness(){
   return (h >= 18.5 || h < 5.5) ? 1 : (h >= 17.5 ? h - 17.5 : (h < 6.5 ? 6.5 - h : 0));
 }
 layout();
+let lastT = now();
 function frame(){
   const t = now();
+  const dt = Math.min(0.1, t - lastT); lastT = t;
+  agit *= Math.exp(-dt/4.0);
+  if(SIM.on) simStep(dt);
   if(S.drip > 0 && t > nextDrip){
-    addRipple((Math.random()*2-1)*halfW*0.9, 0.1 + Math.random()*0.8, 0.35 + Math.random()*0.35);
+    disturb((Math.random()*2-1)*halfW*0.9, 0.1 + Math.random()*0.8, 'drip');
     plink(0.6);
     nextDrip = t + (2 + Math.random()*6) / (0.2 + S.drip);
   }
@@ -639,12 +792,16 @@ function frame(){
   gl.uniform1f(U.uNight, nightness());
   gl.uniform1f(U.uExpo, S.expo);
   gl.uniform1f(U.uTint, S.tint);
+  gl.uniform1f(U.uAgit, CALM + agit);
+  gl.uniform1i(U.uSim, SIM.on ? 1 : 0);
+  gl.uniform1i(U.uSimTex, 1);
+  gl.uniform1f(U.uSimDx, 2*halfW/SIM.nx);
   gl.uniform4fv(U.uRip, rip);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-window.__bath = {S, addRipple, layout};
+window.__bath = {S, addRipple, disturb, layout, SIM, get agit(){return agit;}};
 }
 </script>
 </body>
