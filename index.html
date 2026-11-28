@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="檜風呂">
+<meta name="theme-color" content="#000000">
+<title>檜風呂</title>
+<style>
+/* VOICE: 静かな湯殿。UIは最小限、絵がすべて
+   IDEA: スマホケースの檜枠＝浴槽のふち。画面はその内側の湯船
+   PICTURE: 全画面WebGL。斜め見下ろしのオフアクシス投影で湯面・壁・床・湯気
+   COLOUR and TYPE: 檜の淡い黄、湯の透明感。設定パネルは墨色の半透明＋白文字、システムフォント
+   LAYOUT: 常に横画面基準。縦向きのまま寝かせても絵とUIを90°回して横画面にする */
+html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+canvas{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;display:block}
+#ui{position:fixed;left:0;top:0;transform-origin:0 0;pointer-events:none;
+  font:15px/1.5 -apple-system,"Hiragino Sans","Hiragino Kaku Gothic ProN",sans-serif;color:#f4efe6}
+#hint{position:absolute;left:50%;bottom:14%;transform:translateX(-50%);padding:8px 16px;border-radius:20px;
+  background:rgba(20,14,8,.45);font-size:14px;letter-spacing:.05em;transition:opacity 1.2s;white-space:nowrap}
+#panel{position:absolute;inset:0;display:none;align-items:center;justify-content:center;pointer-events:auto;
+  background:rgba(0,0,0,.25)}
+#panel.on{display:flex}
+.box{width:min(640px,calc(100% - 40px));max-height:calc(100% - 24px);overflow:auto;-webkit-overflow-scrolling:touch;
+  touch-action:pan-y;background:rgba(28,22,16,.88);border-radius:16px;padding:14px 18px 16px;
+  box-shadow:0 10px 40px rgba(0,0,0,.5);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+.box h2{margin:0 0 6px;font-size:17px;font-weight:600;display:flex;justify-content:space-between;align-items:center}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 22px}
+label.r{display:grid;grid-template-columns:5.5em minmax(0,1fr) 2.8em;align-items:center;gap:8px;min-height:40px;font-size:14px}
+label.r output{text-align:right;font-variant-numeric:tabular-nums;color:#d8c9ad;font-size:13px}
+input[type=range]{width:100%;height:32px;accent-color:#e7c58f}
+.seg{display:flex;gap:6px;align-items:center;min-height:42px;font-size:14px}
+.seg span{width:5.5em;flex:none}
+.seg button,.btn{flex:1;min-height:36px;border-radius:9px;border:1px solid rgba(231,197,143,.35);background:transparent;
+  color:#f4efe6;font:inherit;font-size:13px}
+.seg button.sel{background:#e7c58f;color:#2a1d0f;border-color:#e7c58f;font-weight:600}
+.btn.main{flex:none;padding:0 18px;background:#e7c58f;color:#2a1d0f;font-weight:600}
+.note{font-size:12.5px;color:#cbbda4;margin:8px 0 0;line-height:1.55}
+#err{position:fixed;inset:0;display:none;align-items:center;justify-content:center;color:#eee;font:15px sans-serif;padding:20px;text-align:center}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui">
+  <div id="hint">タップで波紋 ・ 長押しで設定</div>
+  <div id="panel">
+    <div class="box">
+      <h2>檜風呂の設定 <button class="btn main" id="close">閉じる</button></h2>
+      <div class="grid">
+        <label class="r">見る角度<input type="range" id="elev" min="20" max="75" step="1"><output></output></label>
+        <label class="r">目の距離<input type="range" id="dist" min="2" max="10" step="0.5"><output></output></label>
+        <label class="r">湯の高さ<input type="range" id="water" min="0.02" max="0.4" step="0.01"><output></output></label>
+        <label class="r">浴槽の深さ<input type="range" id="depth" min="0.4" max="1.6" step="0.05"><output></output></label>
+        <label class="r">湯気<input type="range" id="steam" min="0" max="1.5" step="0.05"><output></output></label>
+        <label class="r">揺らぎ<input type="range" id="wave" min="0" max="3" step="0.1"><output></output></label>
+        <label class="r">しずく<input type="range" id="drip" min="0" max="1" step="0.05"><output></output></label>
+        <label class="r">明るさ<input type="range" id="expo" min="0.5" max="1.8" step="0.05"><output></output></label>
+      </div>
+      <div class="seg" data-k="theme"><span>時間帯</span><button data-v="auto">自動</button><button data-v="day">昼</button><button data-v="night">夜</button></div>
+      <div class="seg" data-k="rot"><span>向き</span><button data-v="auto">自動</button><button data-v="0">0°</button><button data-v="1">90°</button><button data-v="2">180°</button><button data-v="3">270°</button></div>
+      <div class="seg" data-k="quality"><span>画質</span><button data-v="0.6">省電力</button><button data-v="1">標準</button><button data-v="1.5">高</button></div>
+      <div class="seg" data-k="sound"><span>音</span><button data-v="off">なし</button><button data-v="on">あり</button></div>
+      <p class="note" id="tipfs"></p>
+      <p class="note">「目の距離」は画面の短辺を1とした値です（iPhone 17で約6.7cm）。実際に眺める目の位置に合わせると、画面の奥に湯船があるように見えます。</p>
+    </div>
+  </div>
+</div>
+<div id="err">この端末ではWebGL2が使えないため表示できません。</div>
+
+<script id="fs" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+uniform vec2 uRes;
+uniform float uTime;
+uniform int uRot;
+uniform float uHalfW;
+uniform vec3 uEye;
+uniform float uWater;
+uniform float uDepth;
+uniform float uSteam;
+uniform float uWave;
+uniform float uNight;
+uniform float uExpo;
+uniform vec4 uRip[16];
+uniform sampler2D uNoise;
+out vec4 frag;
+
+vec3 srgb(vec3 c){ return pow(c, vec3(2.2)); }
+float N(vec2 p, int ch){ vec4 t = texture(uNoise, p); return ch==0?t.r:ch==1?t.g:ch==2?t.b:t.a; }
+vec2 hash2(vec2 p){ p = vec2(dot(p,vec2(127.1,311.7)), dot(p,vec2(269.5,183.3))); return fract(sin(p)*43758.5453); }
+float hash1(float n){ return fract(sin(n*91.7)*43758.5453); }
+
+float worleyEdge(vec2 p, float t){
+  vec2 i = floor(p), f = fract(p);
+  float f1 = 8.0, f2 = 8.0;
+  for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){
+    vec2 g = vec2(float(x), float(y));
+    vec2 h = hash2(i+g);
+    vec2 o = 0.5 + 0.42*sin(t*(0.5+0.6*h) + 6.2831*h);
+    float d = length(g+o-f);
+    if(d<f1){ f2=f1; f1=d; } else if(d<f2){ f2=d; }
+  }
+  return f2-f1;
+}
+float caustic(vec2 p, float t){
+  vec2 w = vec2(N(p*0.05 + t*0.008, 0), N(p*0.05 - t*0.010 + 0.5, 1)) - 0.5;
+  p += w*1.2;
+  float e1 = worleyEdge(p, t*0.9);
+  float e2 = worleyEdge(p*1.55 + 3.1, t*1.2);
+  float c = 0.8*pow(1.0 - smoothstep(0.0, 0.16, e1), 3.0) + 0.4*pow(1.0 - smoothstep(0.0, 0.12, e2), 3.0);
+  return c;
+}
+
+float waterH(vec2 p){
+  float t = uTime;
+  float h = 0.0;
+  h += 0.0028*sin(dot(p, vec2(9.0, 4.0)) - t*1.3);
+  h += 0.0020*sin(dot(p, vec2(-6.0, 11.0)) - t*1.7);
+  h += 0.0013*sin(dot(p, vec2(15.0, -8.0)) - t*2.4);
+  h += 0.0060*(N(p*0.30 + vec2(t*0.018, t*0.012), 0) - 0.5);
+  h += 0.0040*(N(p*0.55 - vec2(t*0.015, -t*0.020), 1) - 0.5);
+  h *= uWave;
+  for(int i=0;i<16;i++){
+    vec4 r = uRip[i];
+    float age = t - r.z;
+    if(age > 0.0 && age < 7.0){
+      float d = length(p - r.xy);
+      float front = age*0.42;
+      float x = d - front;
+      float env = exp(-x*x*45.0) * exp(-age*0.75) / (1.0 + d*3.0);
+      h += r.w * 0.009 * env * cos(x*52.0);
+    }
+  }
+  return h;
+}
+
+// wood: s = along-board coordinate, v = across (board stacking), id = surface
+vec3 wood(float s, float v, float id, float bw){
+  float k = v/bw;
+  float bi = floor(k), lb = fract(k);
+  float seed = bi*13.1 + id*71.3;
+  vec3 base = srgb(vec3(0.93, 0.81, 0.63));
+  base *= 0.90 + 0.14*hash1(seed);
+  base = mix(base, srgb(vec3(0.95, 0.78, 0.55)), 0.35*hash1(seed+3.0));
+  float n = N(vec2(s*0.06 + hash1(seed)*7.0, bi*0.21 + id*0.37), 2);
+  float y = lb*bw + 0.012*sin(s*2.3 + seed) + n*0.05;
+  float g1 = sin(y*230.0 + seed);
+  float g2 = sin(y*520.0 + seed*2.0 + n*8.0);
+  float grain = smoothstep(0.55, 1.0, g1)*0.10 + smoothstep(0.7, 1.0, g2)*0.05;
+  vec3 col = base * (1.0 - grain);
+  col *= 0.94 + 0.08*N(vec2(s*0.9, v*3.0 + id), 3);
+  float edge = min(lb, 1.0 - lb)*bw;
+  col *= mix(0.68, 1.0, smoothstep(0.0, 0.005, edge));
+  col *= mix(1.08, 1.0, smoothstep(0.006, 0.02, edge));
+  return col;
+}
+
+// id: 0 left, 1 right, 2 far, 3 near, 4 floor
+vec3 nrm(int id){
+  if(id==0) return vec3(1,0,0);
+  if(id==1) return vec3(-1,0,0);
+  if(id==2) return vec3(0,0,-1);
+  if(id==3) return vec3(0,0,1);
+  return vec3(0,1,0);
+}
+float ao(vec3 p, int id){
+  float a = 1.0;
+  float r = 0.22;
+  if(id!=0) a *= mix(0.55,1.0,smoothstep(0.0,r,p.x+uHalfW));
+  if(id!=1) a *= mix(0.55,1.0,smoothstep(0.0,r,uHalfW-p.x));
+  if(id!=2) a *= mix(0.55,1.0,smoothstep(0.0,r,1.0-p.z));
+  if(id!=3) a *= mix(0.55,1.0,smoothstep(0.0,r,p.z));
+  if(id!=4) a *= mix(0.6,1.0,smoothstep(0.0,r,p.y+uDepth));
+  return a;
+}
+float tBox(vec3 p, vec3 d, out int id){
+  float t = 1e9; id = 5;
+  if(d.x > 1e-5){ float tt=(uHalfW-p.x)/d.x; if(tt<t){t=tt;id=1;} }
+  else if(d.x < -1e-5){ float tt=(-uHalfW-p.x)/d.x; if(tt<t){t=tt;id=0;} }
+  if(d.z > 1e-5){ float tt=(1.0-p.z)/d.z; if(tt<t){t=tt;id=2;} }
+  else if(d.z < -1e-5){ float tt=(-p.z)/d.z; if(tt<t){t=tt;id=3;} }
+  if(d.y < -1e-5){ float tt=(-uDepth-p.y)/d.y; if(tt<t){t=tt;id=4;} }
+  else if(d.y > 1e-5){ float tt=(-p.y)/d.y; if(tt<t){t=tt;id=5;} }
+  return max(t, 0.0);
+}
+
+vec3 lightDir(){ return normalize(mix(vec3(-0.25, 0.9, -0.3), vec3(0.35, 0.8, 0.2), uNight)); }
+vec3 lightCol(){ return mix(srgb(vec3(1.0,0.97,0.9))*1.15, srgb(vec3(1.0,0.72,0.42))*0.95, uNight); }
+vec3 ambCol(){ return mix(srgb(vec3(0.78,0.76,0.70))*0.55, srgb(vec3(0.60,0.40,0.24))*0.42, uNight); }
+
+vec3 surfColor(vec3 p, int id, bool under){
+  vec3 col;
+  if(id==4) col = wood(p.x, p.z, 4.0, 0.16);
+  else if(id==0||id==1) col = wood(p.z, -p.y, float(id), 0.13);
+  else col = wood(p.x, -p.y, float(id), 0.13);
+  vec3 n = nrm(id);
+  float dif = max(dot(n, lightDir()), 0.0);
+  float a = ao(p, id);
+  float t = uTime;
+  vec3 lit = ambCol() + lightCol()*dif*0.75;
+  if(under){
+    col = pow(col, vec3(1.18))*0.78; // wet wood
+    vec2 cp = (id==4) ? p.xz : ((id==0||id==1) ? vec2(p.z, p.y) : vec2(p.x, p.y));
+    float depthFade = (id==4) ? 1.0 : mix(0.35, 1.0, smoothstep(-uWater, -uDepth, p.y));
+    float c = caustic(cp*11.0, t);
+    lit += lightCol()*c*0.6*depthFade*(id==4?1.0:0.28);
+    lit *= 0.92;
+  } else {
+    float above = p.y + uWater; // height above waterline
+    float wet = 1.0 - smoothstep(0.0, 0.03, above);
+    col *= mix(1.0, 0.72, wet);
+    vec2 cp = (id==0||id==1) ? vec2(p.z, p.y) : vec2(p.x, p.y);
+    float rc = caustic(vec2(cp.x*8.0, above*14.0), t*1.1);
+    lit += lightCol()*rc*0.30*exp(-above*30.0);
+    lit += lightCol()*0.5*exp(-above*900.0); // meniscus glint
+  }
+  return col*lit*a;
+}
+
+vec3 env(vec3 r){
+  float elev = r.y;
+  float hz = r.x / max(r.z, 0.05);
+  vec3 ceilC = srgb(vec3(0.85,0.74,0.58))*0.55*(0.8+0.4*elev);
+  float inWin = step(0.0, r.z) * smoothstep(0.06, 0.14, elev) * (1.0 - smoothstep(0.82, 0.92, elev)) * (1.0 - smoothstep(0.85, 1.05, abs(hz)));
+  float st = sin(hz*21.0 + 0.6*sin(elev*9.0) + 2.0*N(vec2(hz*0.2, 0.3), 0));
+  float leaves = N(vec2(hz*0.6, elev*1.5), 1);
+  vec3 green = srgb(mix(vec3(0.30,0.55,0.18), vec3(0.62,0.85,0.30), leaves));
+  vec3 winC = mix(green*1.3, srgb(vec3(0.9,1.0,0.82))*2.2, smoothstep(0.35, 0.95, st)*0.8*leaves);
+  vec3 day = mix(ceilC, winC, inWin);
+  vec3 ld = normalize(vec3(0.35, 0.8, 0.5));
+  float lamp = max(dot(r, ld), 0.0);
+  vec3 night = srgb(vec3(0.22,0.14,0.09))*0.12 + srgb(vec3(1.0,0.66,0.32))*(pow(lamp,300.0)*14.0 + pow(lamp,12.0)*0.35);
+  night += inWin*srgb(vec3(0.10,0.13,0.22))*0.25;
+  return mix(day, night, uNight);
+}
+
+float steamDens(vec3 X){
+  float a = X.y + uWater;
+  if(a < 0.0) return 0.0;
+  float t = uTime;
+  // rising column projects onto screen-up (+z); stretch along it for wisps
+  vec2 q = vec2(X.x*3.0, (X.z - a*1.6)*2.8 - t*0.10);
+  vec2 w = vec2(N(q*0.07 + vec2(t*0.004, -t*0.01), 2), N(q*0.07 + 0.37 + vec2(0.0, t*0.006), 3)) - 0.5;
+  q += w*2.2 + vec2(0.25*sin(t*0.11 + a*6.0), 0.0);
+  float n = N(q*0.13 + 0.1*a, 0)*0.5 + N(q*0.29 + 0.2, 1)*0.32 + N(q*0.63 + 0.6, 2)*0.18;
+  n = smoothstep(0.46, 0.78, n);
+  float env = smoothstep(0.0, 0.05, a) * exp(-a*2.0);
+  float puff = smoothstep(0.3, 0.72, N(X.xz*0.07 + vec2(t*0.004, -t*0.006), 3));
+  return n*env*(0.35 + 0.9*puff);
+}
+
+vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0.0, 1.0); }
+
+void main(){
+  vec2 c = gl_FragCoord.xy / uRes;
+  vec2 uv;
+  if(uRot==0) uv = c;
+  else if(uRot==1) uv = vec2(c.y, 1.0 - c.x);
+  else if(uRot==2) uv = 1.0 - c;
+  else uv = vec2(1.0 - c.y, c.x);
+
+  vec3 P = vec3((uv.x - 0.5)*2.0*uHalfW, 0.0, uv.y);
+  vec3 d = normalize(P - uEye);
+  float t = uTime;
+
+  int id;
+  float tb = tBox(P, d, id);
+  float tw = (-uWater) / d.y;
+  vec3 col;
+  float tHit;
+  if(tb < tw){
+    col = surfColor(P + d*tb, id, false);
+    tHit = tb;
+  } else {
+    tHit = tw;
+    vec3 W = P + d*tw;
+    float e = 0.004;
+    float hx = waterH(W.xz + vec2(e,0.0)) - waterH(W.xz - vec2(e,0.0));
+    float hz = waterH(W.xz + vec2(0.0,e)) - waterH(W.xz - vec2(0.0,e));
+    vec3 n = normalize(vec3(-hx/(2.0*e), 1.0, -hz/(2.0*e)));
+    vec2 sp = (vec2(N(W.xz*2.6 + t*0.04, 2), N(W.xz*2.6 - t*0.05 + 0.3, 3)) - 0.5)*0.06*uWave;
+    n = normalize(n + vec3(sp.x, 0.0, sp.y));
+    vec2 mp = (vec2(N(W.xz*9.0 + vec2(t*0.09, -t*0.05), 0), N(W.xz*9.0 - vec2(t*0.07, t*0.08) + 0.5, 1)) - 0.5)*0.35*min(uWave, 1.5);
+    vec3 nG = normalize(n + vec3(mp.x, 0.0, mp.y)); // micro normal for glitter only
+
+    // refraction
+    vec3 dr = refract(d, n, 1.0/1.333);
+    int id2;
+    float t2 = tBox(W, dr, id2);
+    vec3 Q = W + dr*t2;
+    vec3 under = surfColor(Q, id2, true);
+    vec3 absorb = vec3(0.32, 0.13, 0.11);
+    vec3 tr = exp(-absorb*t2*1.1);
+    vec3 scat = mix(srgb(vec3(0.62,0.66,0.52))*0.12, srgb(vec3(0.45,0.30,0.16))*0.06, uNight);
+    vec3 refrC = under*tr + scat*(1.0 - exp(-t2*0.8));
+
+    // reflection
+    vec3 rr = reflect(d, n);
+    int id3;
+    float t3 = tBox(W, rr, id3);
+    vec3 reflC = (id3==5) ? env(rr) : surfColor(W + rr*t3, id3, false);
+
+    float cosi = clamp(dot(-d, n), 0.0, 1.0);
+    float F = 0.035 + 0.965*pow(1.0 - cosi, 5.0);
+    col = mix(refrC, reflC, F);
+
+    vec3 Ls = normalize(mix(vec3(0.25, 0.80, 0.95), vec3(0.35, 0.8, 0.5), uNight));
+    float s = max(dot(reflect(d, nG), Ls), 0.0);
+    float sb = max(dot(rr, Ls), 0.0);
+    col += lightCol()*(pow(s, 7000.0)*4.0 + pow(sb, 40.0)*0.05)*mix(1.0, 0.8, uNight);
+    float edge = min(min(W.x + uHalfW, uHalfW - W.x), 1.0 - W.z);
+    col += lightCol()*0.08*exp(-edge*120.0);
+  }
+
+  // steam
+  if(uSteam > 0.001){
+    float t0 = 0.5 / d.y;
+    float jit = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898,78.233)))*43758.5453);
+    const int STEPS = 9;
+    float dt = (tHit - t0) / float(STEPS);
+    float T = 1.0;
+    vec3 sc = mix(srgb(vec3(0.96,0.95,0.92))*0.95, srgb(vec3(0.85,0.62,0.40))*0.38, uNight);
+    for(int i=0;i<STEPS;i++){
+      vec3 X = P + d*(t0 + (float(i)+jit)*dt);
+      float den = steamDens(X)*uSteam*3.4;
+      T *= exp(-den*dt);
+    }
+    float glow = mix(0.9 + 0.3*uv.y, 1.0, uNight);
+    col = mix(sc*glow, col, T);
+  }
+
+  col *= uExpo;
+  col = aces(col*1.05);
+  col = pow(col, vec3(1.0/2.2));
+  frag = vec4(col, 1.0);
+}
+</script>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const cv = $('c');
+const gl = cv.getContext('webgl2', {antialias:false, alpha:false, powerPreference:'high-performance', preserveDrawingBuffer:true});
+if(!gl){ $('err').style.display='flex'; throw new Error('no webgl2'); }
+
+const DEF = {elev:42, dist:5, water:0.12, depth:0.6, steam:0.8, wave:1, drip:0.5, expo:1, theme:'auto', rot:'auto', quality:'1', sound:'off'};
+let S = {...DEF};
+try{ Object.assign(S, JSON.parse(localStorage.getItem('hinoki-bath')||'{}')); }catch(e){}
+const save = () => { try{ localStorage.setItem('hinoki-bath', JSON.stringify(S)); }catch(e){} };
+
+// ---- shaders
+const vsSrc = `#version 300 es
+in vec2 p; void main(){ gl_Position = vec4(p,0.0,1.0); }`;
+function sh(type, src){ const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if(!gl.getShaderParameter(s, gl.COMPILE_STATUS)){ console.error(gl.getShaderInfoLog(s)); $('err').textContent='シェーダのコンパイルに失敗しました: '+gl.getShaderInfoLog(s); $('err').style.display='flex'; }
+  return s; }
+const prog = gl.createProgram();
+gl.attachShader(prog, sh(gl.VERTEX_SHADER, vsSrc));
+gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, $('fs').textContent));
+gl.linkProgram(prog); gl.useProgram(prog);
+const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+const loc = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+const U = {}; ['uRes','uTime','uRot','uHalfW','uEye','uWater','uDepth','uSteam','uWave','uNight','uExpo','uRip','uNoise'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
+
+// ---- tileable smooth noise texture (4 independent channels)
+(function makeNoise(){
+  const N = 256, out = new Uint8Array(N*N*4);
+  for(let ch=0; ch<4; ch++){
+    let a = new Float32Array(N*N); for(let i=0;i<a.length;i++) a[i] = Math.random();
+    const r = ch<2 ? 6 : 4;
+    for(let pass=0; pass<3; pass++){
+      const b = new Float32Array(N*N);
+      for(let y=0;y<N;y++){ let s=0; for(let k=-r;k<=r;k++) s += a[y*N + ((k+N)%N)];
+        for(let x=0;x<N;x++){ b[y*N+x] = s/(2*r+1); s += a[y*N + ((x+r+1)%N)] - a[y*N + ((x-r+N)%N)]; } }
+      for(let x=0;x<N;x++){ let s=0; for(let k=-r;k<=r;k++) s += b[((k+N)%N)*N + x];
+        for(let y=0;y<N;y++){ a[y*N+x] = s/(2*r+1); s += b[((y+r+1)%N)*N + x] - b[((y-r+N)%N)*N + x]; } }
+    }
+    let m=0, v=0; for(const q of a) m+=q; m/=a.length; for(const q of a) v+=(q-m)*(q-m); const sd = Math.sqrt(v/a.length);
+    for(let i=0;i<a.length;i++) out[i*4+ch] = Math.max(0, Math.min(255, (0.5 + (a[i]-m)/sd*0.17)*255));
+  }
+  const tex = gl.createTexture(); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, N, N, 0, gl.RGBA, gl.UNSIGNED_BYTE, out);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  gl.uniform1i(U.uNoise, 0);
+})();
+
+// ---- layout / rotation
+let rot = 0, halfW = 1, cw = 1, ch = 1;
+function curRot(){
+  const portrait = innerHeight > innerWidth;
+  return S.rot === 'auto' ? (portrait ? 1 : 0) : +S.rot;
+}
+function layout(){
+  const dpr = Math.min(devicePixelRatio || 1, 3);
+  const q = +S.quality;
+  const scale = Math.min(dpr, 2) * q;
+  const w = innerWidth, h = innerHeight;
+  cv.width = Math.round(w*scale); cv.height = Math.round(h*scale);
+  cw = w; ch = h;
+  rot = curRot();
+  halfW = (rot % 2 === 0 ? w/h : h/w) / 2;
+  gl.viewport(0, 0, cv.width, cv.height);
+  // rotate UI layer into the landscape frame
+  const ui = $('ui');
+  const lw = rot%2 ? h : w, lh = rot%2 ? w : h;
+  ui.style.width = lw+'px'; ui.style.height = lh+'px';
+  ui.style.transform = rot===0 ? 'none' : rot===1 ? `translateY(${h}px) rotate(-90deg)` : rot===2 ? `translate(${w}px,${h}px) rotate(180deg)` : `translateX(${w}px) rotate(90deg)`;
+}
+addEventListener('resize', layout);
+addEventListener('orientationchange', () => setTimeout(layout, 200));
+
+function eye(){
+  const e = S.elev*Math.PI/180;
+  return [0, S.dist*Math.sin(e), 0.5 - S.dist*Math.cos(e)];
+}
+// client px -> landscape uv (same mapping as shader)
+function toUV(x, y){
+  const c = [x/cw, 1 - y/ch];
+  if(rot===0) return c;
+  if(rot===1) return [c[1], 1 - c[0]];
+  if(rot===2) return [1 - c[0], 1 - c[1]];
+  return [1 - c[1], c[0]];
+}
+function toWater(x, y){
+  const uv = toUV(x, y), E = eye();
+  const P = [(uv[0]-0.5)*2*halfW, 0, uv[1]];
+  const d = [P[0]-E[0], P[1]-E[1], P[2]-E[2]];
+  const t = -S.water / d[1];
+  return [P[0]+d[0]*t, P[2]+d[2]*t];
+}
+
+// ---- ripples
+const rip = new Float32Array(16*4); let ri = 0;
+for(let i=0;i<16;i++) rip[i*4+2] = -100;
+const t0 = performance.now();
+const now = () => (performance.now() - t0)/1000;
+function addRipple(x, z, s){ rip[ri*4]=x; rip[ri*4+1]=z; rip[ri*4+2]=now(); rip[ri*4+3]=s; ri=(ri+1)%16; }
+
+// ---- sound (WebAudio, synthesized)
+let ac = null, wet = null;
+function initAudio(){
+  if(ac) return; try{
+    ac = new (window.AudioContext || window.webkitAudioContext)();
+    const len = ac.sampleRate*1.6, ir = ac.createBuffer(2, len, ac.sampleRate);
+    for(let c=0;c<2;c++){ const d = ir.getChannelData(c); for(let i=0;i<len;i++) d[i] = (Math.random()*2-1)*Math.pow(1-i/len, 3); }
+    const conv = ac.createConvolver(); conv.buffer = ir;
+    wet = ac.createGain(); wet.gain.value = 0.9; wet.connect(conv); conv.connect(ac.destination);
+    // faint water ambience
+    const nb = ac.createBuffer(1, ac.sampleRate*2, ac.sampleRate), nd = nb.getChannelData(0);
+    let last = 0; for(let i=0;i<nd.length;i++){ last = (last + 0.02*(Math.random()*2-1))/1.02; nd[i] = last*3.5; }
+    const src = ac.createBufferSource(); src.buffer = nb; src.loop = true;
+    const lp = ac.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value = 500;
+    const g = ac.createGain(); g.gain.value = 0.05; src.connect(lp); lp.connect(g); g.connect(ac.destination); g.connect(wet); src.start();
+  }catch(e){ ac = null; }
+}
+function plink(vol){
+  if(!ac || S.sound!=='on') return;
+  const t = ac.currentTime, o = ac.createOscillator(), g = ac.createGain();
+  const f = 700 + Math.random()*500;
+  o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f*2.2, t+0.05);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.25*vol, t+0.005); g.gain.exponentialRampToValueAtTime(0.0001, t+0.14);
+  o.connect(g); g.connect(ac.destination); g.connect(wet); o.start(t); o.stop(t+0.2);
+}
+function splash(vol){
+  if(!ac || S.sound!=='on') return;
+  const t = ac.currentTime, n = ac.createBufferSource(), b = ac.createBuffer(1, ac.sampleRate*0.35, ac.sampleRate), d = b.getChannelData(0);
+  for(let i=0;i<d.length;i++) d[i] = (Math.random()*2-1)*Math.pow(1-i/d.length, 2.5);
+  n.buffer = b; const bp = ac.createBiquadFilter(); bp.type='bandpass'; bp.frequency.value = 900 + Math.random()*500; bp.Q.value = 1.2;
+  const g = ac.createGain(); g.gain.value = 0.35*vol; n.connect(bp); bp.connect(g); g.connect(ac.destination); g.connect(wet); n.start(t);
+}
+
+// ---- wake lock
+let wl = null;
+async function lockScreen(){ try{ if('wakeLock' in navigator && !wl){ wl = await navigator.wakeLock.request('screen'); wl.addEventListener('release', () => wl = null); } }catch(e){} }
+document.addEventListener('visibilitychange', () => { if(document.visibilityState==='visible') lockScreen(); });
+
+// ---- input
+const panel = $('panel');
+let lp = null, down = null, lastDrag = 0;
+cv.addEventListener('pointerdown', e => {
+  e.preventDefault(); lockScreen(); initAudio(); if(ac && ac.state==='suspended') ac.resume();
+  if(document.documentElement.requestFullscreen && !document.fullscreenElement && !navigator.standalone){ document.documentElement.requestFullscreen().catch(()=>{}); }
+  down = {x:e.clientX, y:e.clientY, moved:false};
+  const w = toWater(e.clientX, e.clientY); addRipple(w[0], w[1], 1.0); splash(0.8);
+  lp = setTimeout(() => { if(down && !down.moved){ openPanel(); } }, 650);
+});
+cv.addEventListener('pointermove', e => {
+  if(!down) return;
+  if(Math.hypot(e.clientX-down.x, e.clientY-down.y) > 12){ down.moved = true; clearTimeout(lp); }
+  const n = performance.now();
+  if(down.moved && n - lastDrag > 70){ lastDrag = n; const w = toWater(e.clientX, e.clientY); addRipple(w[0], w[1], 0.55); }
+});
+const up = () => { down = null; clearTimeout(lp); };
+cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+document.addEventListener('touchmove', e => { if(!e.target.closest('.box')) e.preventDefault(); }, {passive:false});
+document.addEventListener('gesturestart', e => e.preventDefault());
+
+// ---- settings panel
+function syncUI(){
+  for(const k of ['elev','dist','water','depth','steam','wave','drip','expo']){
+    const el = $(k); el.value = S[k];
+    el.nextElementSibling.textContent = k==='elev' ? S[k]+'°' : (+S[k]).toFixed(k==='dist'?1:2);
+  }
+  document.querySelectorAll('.seg').forEach(g => g.querySelectorAll('button').forEach(b => b.classList.toggle('sel', String(S[g.dataset.k])===b.dataset.v)));
+}
+for(const k of ['elev','dist','water','depth','steam','wave','drip','expo']){
+  $(k).addEventListener('input', e => { S[k] = +e.target.value; syncUI(); save(); });
+}
+document.querySelectorAll('.seg').forEach(g => g.addEventListener('click', e => {
+  const b = e.target.closest('button'); if(!b) return;
+  S[g.dataset.k] = b.dataset.v; save(); syncUI();
+  if(g.dataset.k==='rot' || g.dataset.k==='quality') layout();
+  if(g.dataset.k==='sound' && b.dataset.v==='on'){ initAudio(); if(ac) ac.resume(); }
+}));
+function openPanel(){ syncUI(); panel.classList.add('on'); }
+$('close').addEventListener('click', () => panel.classList.remove('on'));
+panel.addEventListener('pointerdown', e => { if(e.target===panel) panel.classList.remove('on'); });
+$('tipfs').textContent = navigator.standalone ? '' :
+  'Safariで開いている場合：共有ボタン →「ホーム画面に追加」で登録し、ホーム画面のアイコンから起動するとアドレスバーなしの全画面になります。';
+
+// ---- home screen icon (generated)
+try{
+  const ic = document.createElement('canvas'); ic.width = ic.height = 180; const x = ic.getContext('2d');
+  x.fillStyle = '#e9cfa2'; x.fillRect(0,0,180,180);
+  const g = x.createLinearGradient(0,30,0,150); g.addColorStop(0,'#bfe3e6'); g.addColorStop(1,'#5aa3ad');
+  x.fillStyle = g; x.fillRect(26,40,128,110);
+  x.strokeStyle = 'rgba(255,255,255,.8)'; x.lineWidth = 3;
+  for(let i=0;i<3;i++){ x.beginPath(); x.ellipse(90,100,16+i*16,6+i*6,0,0,Math.PI*2); x.globalAlpha = 0.8-i*0.22; x.stroke(); }
+  x.globalAlpha = 0.7; x.strokeStyle = '#fff'; x.lineWidth = 4;
+  for(const sx of [70,90,110]){ x.beginPath(); x.moveTo(sx,70); x.bezierCurveTo(sx-10,55,sx+10,45,sx,28); x.stroke(); }
+  const l = document.createElement('link'); l.rel = 'apple-touch-icon'; l.href = ic.toDataURL('image/png'); document.head.appendChild(l);
+}catch(e){}
+
+// ---- hint
+setTimeout(() => $('hint').style.opacity = 0, 3500);
+
+// ---- render loop
+let nextDrip = now() + 2;
+function nightness(){
+  if(S.theme==='day') return 0; if(S.theme==='night') return 1;
+  const h = new Date().getHours() + new Date().getMinutes()/60;
+  return (h >= 18.5 || h < 5.5) ? 1 : (h >= 17.5 ? h - 17.5 : (h < 6.5 ? 6.5 - h : 0));
+}
+layout();
+function frame(){
+  const t = now();
+  if(S.drip > 0 && t > nextDrip){
+    addRipple((Math.random()*2-1)*halfW*0.9, 0.1 + Math.random()*0.8, 0.35 + Math.random()*0.35);
+    plink(0.6);
+    nextDrip = t + (2 + Math.random()*6) / (0.2 + S.drip);
+  }
+  gl.uniform2f(U.uRes, cv.width, cv.height);
+  gl.uniform1f(U.uTime, t);
+  gl.uniform1i(U.uRot, rot);
+  gl.uniform1f(U.uHalfW, halfW);
+  gl.uniform3fv(U.uEye, eye());
+  gl.uniform1f(U.uWater, S.water);
+  gl.uniform1f(U.uDepth, Math.max(S.depth, S.water + 0.1));
+  gl.uniform1f(U.uSteam, S.steam);
+  gl.uniform1f(U.uWave, S.wave);
+  gl.uniform1f(U.uNight, nightness());
+  gl.uniform1f(U.uExpo, S.expo);
+  gl.uniform4fv(U.uRip, rip);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+window.__bath = {S, addRipple, layout};
+}
+</script>
+</body>
+</html>
